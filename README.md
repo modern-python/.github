@@ -15,3 +15,5 @@ organization's GitHub landing page. Deployment and domain setup are covered in
 ```bash
 uv run mkdocs serve
 ```
+
+If this project saves you time, consider giving it a star on GitHub.
