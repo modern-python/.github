@@ -249,7 +249,8 @@ remapping this repo's `blob/main` URLs to the checkout.
 
 ### CI8 · `docs` job { #CI8 }
 
-A repo with a docs site MUST have a `docs` job running `just docs-build` (`mkdocs build --strict`).
+A repo with a docs site MUST have a `docs` job running `just docs-build` with its builder's
+`--strict` flag. Sites using Zensical MUST also run the shared docs validator.
 
 ### CI9 · Shared ADR check { #CI9 }
 

@@ -15,16 +15,21 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  docs-validation:
+    uses: ./.github/workflows/validate-docs.yml
+
   build:
+    needs: docs-validation
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+      - uses: extractions/setup-just@v4
       - name: Install uv
         uses: astral-sh/setup-uv@v7
         with:
           python-version: "3.11"
-      - name: Build site
-        run: uv run mkdocs build --strict
+      - name: Build with Zensical
+        run: just docs-build
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v5
         with:

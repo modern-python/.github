@@ -43,7 +43,7 @@ locally and in CI:
 - The `floors` job installs every dependency at its lowest declared version and runs the suite
   ([CI10](standard.md#CI10)), which catches code that only works on the latest release.
 - A links job fails on any relative link or file path the diff broke ([CI7](standard.md#CI7)), and
-  docs sites build with `mkdocs build --strict` ([CI8](standard.md#CI8)).
+  docs sites build in strict mode ([CI8](standard.md#CI8)).
 - A shared check fails when a file cites an ADR that doesn't exist ([CI9](standard.md#CI9)).
 
 Some rules are tests. The org repo's
