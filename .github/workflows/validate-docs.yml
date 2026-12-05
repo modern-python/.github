@@ -1,0 +1,33 @@
+name: Validate docs
+
+on:
+  workflow_call:
+    inputs:
+      config:
+        description: Path to the MkDocs configuration in the caller's repository.
+        type: string
+        default: mkdocs.yml
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: project
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .shared-docs-validation
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v8.2.0
+      - name: Check documentation navigation and links
+        working-directory: project
+        env:
+          DOCS_CONFIG: ${{ inputs.config }}
+        run: uv run --python 3.11 --script ../.shared-docs-validation/scripts/validate_docs.py -- "$DOCS_CONFIG"
