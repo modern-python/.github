@@ -12,6 +12,10 @@ Open-source templates and libraries for building production-ready Python applica
 [![ty](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ty/main/assets/badge/v0.json)](https://github.com/astral-sh/ty)
 ![Coverage](https://img.shields.io/badge/coverage-100%25-brightgreen)
 
+<p align="center">
+  <img src="assets/modern-python-sticker.png" alt="Modern Python sticker" width="240">
+</p>
+
 ### Project templates
 
 | Project | What it is | Stars |
