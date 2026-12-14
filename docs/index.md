@@ -1,7 +1,6 @@
 ---
 title: Modern Python
 hide:
-  - navigation
   - toc
 ---
 
@@ -15,42 +14,6 @@ hide:
 Open-source templates and libraries for building production-ready Python
 applications: web services, microservices, and the dependency injection that
 wires them together.
-
-</div>
-
-<div class="grid cards" markdown>
-
--   :material-package-variant-closed:{ .lg .middle } __Project templates__
-
-    ---
-
-    Dockerized, batteries-included starting points for new web apps.
-
-    [:octicons-arrow-right-24: Browse templates](#templates)
-
--   :material-needle:{ .lg .middle } __Dependency injection__
-
-    ---
-
-    The `modern-di` and `that-depends` DI frameworks.
-
-    [:octicons-arrow-right-24: Browse DI](#di)
-
--   :material-server-network:{ .lg .middle } __Microservices, HTTP & messaging__
-
-    ---
-
-    Bootstrapping, HTTP clients, and FastStream broker tooling.
-
-    [:octicons-arrow-right-24: Browse services](#services)
-
--   :material-tools:{ .lg .middle } __Utilities__
-
-    ---
-
-    Small, focused helpers for everyday Python projects.
-
-    [:octicons-arrow-right-24: Browse utilities](#utilities)
 
 </div>
 
@@ -89,8 +52,6 @@ Every project is built with the same tooling
 ([`uv`](https://github.com/astral-sh/uv), [`ruff`](https://github.com/astral-sh/ruff),
 [`ty`](https://github.com/astral-sh/ty)) under the MIT license, to one shared
 [standard](standard.md). Browse the full catalog below.
-
-If you'd like help applying this stack to your own services, see [services](services.md).
 
 ## Project templates { #templates }
 
@@ -131,7 +92,3 @@ If you'd like help applying this stack to your own services, see [services](serv
 - [`release-scope`](https://github.com/modern-python/release-scope): Collect what sits between production and the default branch across GitLab services: tags, MRs, Jira keys, failed jobs
 - [`sqlalchemy-inbox`](https://github.com/modern-python/sqlalchemy-inbox): Transactional inbox ledger for SQLAlchemy asyncio on PostgreSQL
 - [`semvertag`](https://github.com/modern-python/semvertag): Auto-tag GitHub & GitLab repos with semantic version tags from CI
-
-<p class="mp-tagline">Built with <a href="https://github.com/astral-sh/uv">uv</a>,
-<a href="https://github.com/astral-sh/ruff">ruff</a>, and
-<a href="https://github.com/astral-sh/ty">ty</a>.</p>
