@@ -43,13 +43,3 @@
 [data-md-color-scheme="slate"] .mp-hero .mp-logo--dark {
   display: inline;
 }
-.mp-hero .mp-tagline {
-  color: var(--md-default-fg-color--light);
-  font-size: 1.05rem;
-  margin-top: 0.5rem;
-}
-
-/* Topic tiles inherit Material's .grid.cards; nudge the brand color */
-.md-typeset .grid.cards > ul > li:hover {
-  border-color: var(--md-primary-fg-color);
-}

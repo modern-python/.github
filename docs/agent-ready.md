@@ -1,9 +1,8 @@
 # How the modern-python repos are set up for coding agents
 
 modern-python is about thirty repositories, maintained by one person, with coding agents working
-in every one of them. This page describes the setup that makes that workable, using the same four
-parts as the [agent-ready backend](services.md#agent-ready) offer. Everything here is public and
-linked, so you can check it.
+in every one of them. This page describes the setup that makes that workable. Everything here
+is public and linked, so you can check it.
 
 ## Context the agent can use { #context }
 
@@ -84,5 +83,3 @@ its own `_checks.yml` ([CI3](standard.md#CI3)), and a change to the jobs is a sw
 Write down only what the code doesn't show. Agents read code well. What they miss is the reason a
 link must be absolute, why a type checker's warning is noise, or which word the project has already
 rejected, and that is what the `AGENTS.md` and `CONTEXT.md` files hold.
-
-If you'd like the same setup in your own codebase, see [services](services.md#agent-ready).
