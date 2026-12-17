@@ -1,4 +1,4 @@
-# How the modern-python repos are set up for coding agents
+# Repos for coding agents
 
 modern-python is about thirty repositories, maintained by one person, with coding agents working
 in every one of them. This page describes the setup that makes that workable. Everything here
