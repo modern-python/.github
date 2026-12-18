@@ -1,36 +1,58 @@
-# Transactional messaging with outbox and inbox
+# Transactional messaging
 
-Suppose an order service stores an order and publishes an event for another service to process. If the database commit succeeds and the publish fails, the other service never hears about the order. Reversing the operations can leave an event for an order that never committed.
+An order is placed for two units of a product. The order service commits the order, then tries to notify the inventory service. If the message broker is unavailable at that moment, the stock never gets reserved. If the message arrives twice, the stock could be reduced twice.
 
-A transactional outbox records the event in the same transaction as the order. A worker delivers it later. Delivery may happen more than once, so the consumer uses a transactional inbox to ensure its database changes happen only once for a given event ID.
+Use a transactional outbox to keep the event alongside the order, and a transactional inbox to keep track of the events each consumer has processed.
 
-This guide uses [faststream-outbox](https://faststream-outbox.modern-python.org/) and [sqlalchemy-inbox](https://github.com/modern-python/sqlalchemy-inbox). You'll run a small example with PostgreSQL, send the same event twice, and see the inbox skip the duplicate.
+## How the order travels
 
-## Transaction boundaries
+<div class="mp-message-flow" role="group" aria-label="Order event flow: order service, relay, inventory service" markdown>
 
-| Stage | What happens |
-| --- | --- |
-| Producer transaction | Insert the order and enqueue its event. Commit both together. |
-| Delivery | The outbox worker reads committed rows and delivers them to a handler or relays them to a broker. |
-| Consumer transaction | Claim the event ID in the inbox and apply the database changes. Commit both together. |
-| Settlement | Return success to acknowledge the delivery after the consumer commit. |
+<div class="mp-flow-node" markdown>
 
-Each event needs a stable application-generated ID. Carry it in the payload so retries and broker relays preserve it. Generate it once for the logical event, and reuse it if the producer retries the transaction.
+**Order service**
 
-## Run the example
+Order + outbox event
 
-You need Python 3.11 or newer, [uv](https://docs.astral.sh/uv/) and Docker running locally. This example uses PostgreSQL as the queue, so you can test both patterns without setting up a second broker.
+*One database transaction*
 
-Create a project.
+</div>
 
-```bash
-mkdir messaging-example
-cd messaging-example
-uv init
-uv add 'faststream-outbox[asyncpg]' sqlalchemy-inbox
-```
+<span class="mp-flow-arrow" aria-hidden="true">→</span>
 
-Start a disposable PostgreSQL instance.
+<div class="mp-flow-node" markdown>
+
+**Relay**
+
+Deliver event
+
+*May retry*
+
+</div>
+
+<span class="mp-flow-arrow" aria-hidden="true">→</span>
+
+<div class="mp-flow-node" markdown>
+
+**Inventory service**
+
+Inbox marker + stock update
+
+*One database transaction*
+
+</div>
+
+</div>
+
+The order service writes its business data and the event in one transaction. A worker delivers committed events. In the inventory service, the inbox marker commits alongside the stock update, and the delivery is acknowledged after that commit.
+
+## Try it locally
+
+The example starts with ten units in stock, places an order for two, and deliberately delivers the same event twice. You'll end with eight units available.
+
+You'll need Python 3.11+, [uv](https://docs.astral.sh/uv/) and Docker. PostgreSQL serves as the message queue in this demo.
+
+Start a disposable database.
 
 ```bash
 docker run --rm -d --name messaging-postgres \
@@ -38,167 +60,118 @@ docker run --rm -d --name messaging-postgres \
   -p 127.0.0.1:55432:5432 postgres:17
 ```
 
-Wait until PostgreSQL is ready. Repeat this command until it reports that it is accepting connections.
+Wait until PostgreSQL accepts connections.
 
 ```bash
 docker exec messaging-postgres pg_isready -U demo -d demo
 ```
 
-Save the following as `app.py`. The `orders` table represents the producer's state, and `processed_orders` records a consumer's work. The latter deliberately allows multiple rows per order so the inbox is responsible for preventing duplicate effects.
+[Download the example](../assets/examples/transactional_messaging.py){ .md-button .md-button--primary download="transactional_messaging.py" }
 
-```python
-import asyncio
-from uuid import uuid4
-
-from faststream_outbox import OutboxBroker, make_outbox_table
-from sqlalchemy import Column, Integer, MetaData, Table, func, insert, select
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-from sqlalchemy_inbox import Inbox, make_inbox_table
-
-metadata = MetaData()
-orders = Table("orders", metadata, Column("id", Integer, primary_key=True))
-processed_orders = Table(
-    "processed_orders",
-    metadata,
-    Column("id", Integer, primary_key=True),
-    Column("order_id", Integer, nullable=False),
-)
-outbox = make_outbox_table(metadata, table_name="outbox")
-inbox = make_inbox_table(metadata, table_name="inbox")
-
-engine = create_async_engine(
-    "postgresql+asyncpg://demo:demo@localhost:55432/demo"
-)
-sessions = async_sessionmaker(engine)
-broker = OutboxBroker(engine, outbox_table=outbox)
-
-
-@broker.subscriber("orders")
-async def process_order(event: dict) -> None:
-    async with sessions() as session, session.begin():
-        claimed = await Inbox(session, inbox).claim(
-            scope="orders.process.v1",
-            message_id=event["event_id"],
-        )
-        if claimed:
-            await session.execute(
-                insert(processed_orders).values(order_id=event["order_id"])
-            )
-    print("Processed" if claimed else "Skipped duplicate", event["event_id"])
-
-
-async def main() -> None:
-    try:
-        async with engine.begin() as conn:
-            await conn.run_sync(metadata.create_all)
-
-        async with broker:
-            async with sessions() as session, session.begin():
-                order_id = (
-                    await session.execute(insert(orders).returning(orders.c.id))
-                ).scalar_one()
-                event = {"event_id": str(uuid4()), "order_id": order_id}
-                await broker.publish(event, queue="orders", session=session)
-
-            # Simulate redelivery of the same event.
-            async with sessions() as session, session.begin():
-                await broker.publish(event, queue="orders", session=session)
-
-            async with asyncio.timeout(15):
-                while True:
-                    async with sessions() as session:
-                        pending = await session.scalar(
-                            select(func.count()).select_from(outbox)
-                        )
-                        if pending == 0:
-                            count = await session.scalar(
-                                select(func.count())
-                                .select_from(processed_orders)
-                                .where(processed_orders.c.order_id == order_id)
-                            )
-                            assert count == 1
-                            print(f"Consumer rows for order: {count}")
-                            break
-                    await asyncio.sleep(0.1)
-    finally:
-        await engine.dispose()
-
-
-asyncio.run(main())
-```
-
-Run it.
+Run the downloaded script from its directory.
 
 ```bash
-uv run python app.py
+uv run --with 'faststream-outbox[asyncpg]' --with sqlalchemy-inbox \
+  python transactional_messaging.py
 ```
 
-Alongside the worker logs, expect a `Processed` message, a `Skipped duplicate` message with the same event ID, and `Consumer rows for order: 1`.
+Alongside the worker logs, you should see:
 
-The order and first event commit together. The second publish simulates another delivery using the same event ID. The consumer transaction commits its marker and processing row together, and the duplicate sees the marker already in the inbox.
+```text
+Duplicate skipped
+Available stock: 8
+```
 
-Use Alembic migrations for these tables in an application. The example uses `metadata.create_all` so it can start from an empty database.
+The example creates its tables and publishes both messages. The second delivery reaches the consumer, but the inbox prevents another stock deduction.
 
-Stop the disposable database when you're done.
+## Write the order and event together
+
+The example uses [faststream-outbox](https://faststream-outbox.modern-python.org/) to store the event in PostgreSQL. The broker receives the same SQLAlchemy session used to insert the order.
+
+```python
+async def place_order(event: dict) -> None:
+    async with sessions() as session, session.begin():
+        await session.execute(
+            insert(orders).values(id=event["order_id"], quantity=event["quantity"])
+        )
+        await broker.publish(event, queue="orders", session=session)
+```
+
+When this transaction commits, the order and event become visible together. If it rolls back, neither is saved. The worker can pick up the event even after the producer process has crashed.
+
+Generate the event ID once when the order is placed. Keep it in the payload and reuse it across retries of that event.
+
+## Deduplicate in the inventory transaction
+
+A worker can deliver a message and crash before acknowledging it. Another worker may deliver the same event later.
+
+The consumer uses [sqlalchemy-inbox](https://github.com/modern-python/sqlalchemy-inbox) to claim the event before changing inventory.
+
+```python
+@broker.subscriber("orders")
+async def reserve_stock(event: dict) -> None:
+    async with sessions() as session, session.begin():
+        if not await Inbox(session, inbox).claim(
+            scope="inventory.reserve-stock.v1",
+            message_id=event["event_id"],
+        ):
+            print("Duplicate skipped")
+            return
+
+        await session.execute(
+            update(inventory)
+            .where(inventory.c.sku == event["sku"])
+            .values(available=inventory.c.available - event["quantity"])
+        )
+```
+
+The inbox identifies a processing operation by its scope and event ID. The first claim succeeds, and the stock update commits alongside the marker. A second claim for that key returns false and leaves stock unchanged. If the stock update fails, its transaction rolls back the marker too, leaving the next delivery free to try again.
+
+The inbox protects the database effects for as long as it retains the marker. Use stable scopes for logical consumers and retain markers for at least your longest replay or redelivery window.
+
+## Send events to another service
+
+The demo delivers events directly from PostgreSQL. When the services run separately, the order service keeps its outbox and the inventory service keeps its own inbox. The outbox worker forwards events to a shared message broker.
+
+For Kafka, the relay simply returns the event to a publisher:
+
+```python
+@publisher
+@broker.subscriber("orders")
+async def relay(event: dict) -> dict:
+    return event
+```
+
+Configure the publisher with `KafkaBroker.publisher("orders")` and connect both brokers before starting the relay. The inventory subscriber can use the same transaction and claim logic with its own database.
+
+Follow the [Kafka relay tutorial](https://faststream-outbox.modern-python.org/tutorials/add-kafka-relay/) for a working two-broker configuration. Set the consumer's acknowledgement and retry policy so a failed transaction can be retried or sent to a dead-letter queue.
+
+## Plan for failure
+
+| If this happens | Expected behavior |
+| --- | --- |
+| The order transaction rolls back | No order or event is saved. |
+| The relay crashes after publishing | The event may be delivered again. |
+| The inventory transaction rolls back | The stock and inbox marker are rolled back; a retry can reserve stock. |
+| The consumer commits before losing its acknowledgement | The next delivery skips the existing marker. |
+
+!!! note "Delivery guarantees"
+
+    The outbox makes at-least-once delivery attempts, subject to retry and delivery limits. The inbox prevents repeated committed database effects for retained event IDs. External actions such as email or payment requests need idempotency at their own boundaries.
+
+## Before deploying
+
+- Create the outbox and inbox tables with Alembic migrations.
+- Configure retries and a [dead-letter table](https://faststream-outbox.modern-python.org/usage/dlq/) to retain terminal outbox failures. Monitor backlog, retry counts and dead-letter growth.
+- Retry the entire consumer transaction on serialization failures at stronger isolation levels. Define ordering requirements explicitly if concurrent deliveries could conflict.
+- Apply stock validation and other domain constraints in the real inventory transaction.
+
+See the [outbox operations checklist](https://faststream-outbox.modern-python.org/operations/checklist/) and [inbox guarantees](https://github.com/modern-python/sqlalchemy-inbox#guarantees) for more detail.
+
+Stop the demo database when you're finished.
 
 ```bash
 docker stop messaging-postgres
 ```
 
-## Relay events to another service
-
-For separate services, keep the producer's outbox in its database and the consumer's inbox in the consumer's database. The relay can publish to Kafka, RabbitMQ or another FastStream-supported broker.
-
-For example, the following replaces the local subscriber with a Kafka relay. Install the Kafka integration with `uv add 'faststream[kafka]'` and start the application with both brokers connected.
-
-```python
-from faststream import FastStream
-from faststream.kafka import KafkaBroker
-
-kafka = KafkaBroker("localhost:9092")
-publisher = kafka.publisher("orders")
-
-
-@publisher
-@broker.subscriber("orders")
-async def relay(event: dict) -> dict:
-    return event
-
-
-app = FastStream(broker, on_startup=[kafka.connect])
-```
-
-In the consumer service, register the `process_order` handler from the example on the Kafka subscriber, using its own session factory and inbox table. Let failures propagate so the broker's configured failure policy can act on them. Configure acknowledgements or offset commits so successfully processed events are acknowledged after the database transaction commits.
-
-See the [Kafka relay tutorial](https://faststream-outbox.modern-python.org/tutorials/add-kafka-relay/) for a complete broker setup and the [relay reference](https://faststream-outbox.modern-python.org/usage/relay/) for lifecycle and header propagation.
-
-## What happens when something fails?
-
-| Failure | Result |
-| --- | --- |
-| Producer rolls back | Neither the order nor the outbox row commits. |
-| Producer commits, then crashes | The committed outbox row waits for the worker. |
-| Relay publishes, then crashes before settling the row | The worker can publish the same event again. |
-| Consumer fails before committing | Both the inbox marker and the business writes roll back. Redelivery can perform the work again. |
-| Consumer commits, then crashes before acknowledgement | Redelivery finds the marker and skips the business writes. |
-| Retries reach their limit | Processing ends. A configured dead-letter table preserves the failed outbox row for inspection. |
-| Duplicate arrives after inbox cleanup | The consumer treats the ID as a new event. |
-
-The outbox uses at-least-once delivery attempts, subject to retry and delivery limits. The inbox gives at-most-once committed database effects for a retained `(scope, message_id)` key. Together they handle the failure windows above. External HTTP calls, emails and payments have their own transaction boundaries and need their own idempotency strategy.
-
-## Production checklist
-
-- Keep the producer write and outbox publish in the same transaction. Use a single session for the consumer claim and business writes as well.
-- Use a stable scope for each logical consumer, such as `orders.process.v1`. Independent consumers need different scopes.
-- Set inbox retention to cover your longest redelivery, dead-letter replay and manual backfill window. At stronger PostgreSQL isolation levels, retry the whole consumer transaction on serialization failure.
-- Configure retries and dead-letter handling on both the relay and consumer. The inbox makes redelivery safe; the broker's failure policy determines whether redelivery happens. Outbox terminal failures are deleted by default unless you configure its [dead-letter table](https://faststream-outbox.modern-python.org/usage/dlq/).
-- Monitor pending outbox rows, queue lag, retry counts and dead-letter growth. Decide how operators will replay failed events while preserving their IDs.
-- If order matters, define ordering and concurrency requirements explicitly. Concurrent workers and retries can reorder deliveries.
-
-## Further reading
-
-- [Transactional outbox pattern](https://docs.aws.amazon.com/prescriptive-guidance/latest/cloud-design-patterns/transactional-outbox.html), AWS
-- [How faststream-outbox works](https://faststream-outbox.modern-python.org/introduction/how-it-works/)
-- [Outbox operations checklist](https://faststream-outbox.modern-python.org/operations/checklist/)
-- [sqlalchemy-inbox guarantees and retention](https://github.com/modern-python/sqlalchemy-inbox#guarantees)
-- [Consumer acknowledgements and publisher confirms](https://www.rabbitmq.com/docs/confirms), RabbitMQ
+Further reading: [AWS transactional outbox pattern](https://docs.aws.amazon.com/prescriptive-guidance/latest/cloud-design-patterns/transactional-outbox.html) and [RabbitMQ acknowledgement and confirmation semantics](https://www.rabbitmq.com/docs/confirms).

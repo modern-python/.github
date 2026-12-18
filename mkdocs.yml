@@ -26,6 +26,7 @@ theme:
   logo: assets/mark.svg
   favicon: assets/favicon.svg
   features:
+    - content.code.copy
     - navigation.instant
     - navigation.top
     - search.suggest
