@@ -47,7 +47,7 @@ def test_no_modern_di_integration_on_the_org_profile_or_site() -> None:
     Integrations are listed on the modern-di docs site. Re-adding one here is the
     natural move when a new integration ships, and it brings the clutter back.
     """
-    for page in (_PROFILE, _INDEX):
+    for page in (_PROFILE, _INDEX, _INDEX.with_name("projects.md")):
         assert re.findall(r"github\.com/modern-python/(modern-di-[\w-]+)", page.read_text(encoding="utf-8")) == []
 
 
