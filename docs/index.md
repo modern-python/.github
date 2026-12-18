@@ -17,12 +17,7 @@ wires them together.
 
 </div>
 
-[Get started](getting-started.md){ .md-button .md-button--primary }
-[Browse projects](projects.md){ .md-button }
-
-## Integration guides
-
-- [Transactional messaging with outbox and inbox](guides/transactional-messaging.md)
+[Browse projects](projects.md){ .md-button .md-button--primary }
 
 ## The stack { #stack }
 

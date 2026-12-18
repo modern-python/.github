@@ -26,8 +26,6 @@ Find a template or library by the problem you want to solve. Project names link 
 
 ## Microservices, HTTP & messaging { #services }
 
-See the [transactional messaging guide](guides/transactional-messaging.md) for using faststream-outbox with sqlalchemy-inbox.
-
 - [`lite-bootstrap`](https://github.com/modern-python/lite-bootstrap): Lightweight bootstrap for production-ready Python microservices ([Documentation](https://lite-bootstrap.modern-python.org/))
 - [`httpware`](https://github.com/modern-python/httpware): Typed, resilient HTTP clients for Python, sync and async ([Documentation](https://httpware.modern-python.org/))
 - [`jwks-client`](https://github.com/modern-python/jwks-client): Async JWKS client for verifying JWTs, with key caching, resilient fetching, and Litestar and FastAPI integrations
