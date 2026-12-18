@@ -20,6 +20,10 @@ wires them together.
 [Get started](getting-started.md){ .md-button .md-button--primary }
 [Browse projects](projects.md){ .md-button }
 
+## Integration guides
+
+- [Transactional messaging with outbox and inbox](guides/transactional-messaging.md)
+
 ## The stack { #stack }
 
 Start with a web service template, or add individual libraries to an existing application.
