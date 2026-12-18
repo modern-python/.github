@@ -4,6 +4,7 @@ from pathlib import Path
 from brand.build import projects as p
 
 _INDEX = Path(__file__).parent.parent / "docs" / "index.md"
+_PROJECTS = _INDEX.with_name("projects.md")
 
 
 def test_home_page_supplies_its_own_h1() -> None:
@@ -18,7 +19,7 @@ def test_home_page_supplies_its_own_h1() -> None:
 
 
 def test_every_listed_project_mark_has_a_site_entry() -> None:
-    """INVARIANT: the repos in the org site's project lists are exactly the repos in
+    """INVARIANT: the repos in the org site's project catalog are exactly the repos in
     `projects.py::MANIFEST` minus the `modern-di-*` integrations and `chat-app`.
 
     It is the site's half of the profile-row invariant. A hand-kept list of expected
@@ -28,7 +29,7 @@ def test_every_listed_project_mark_has_a_site_entry() -> None:
     listed = set(
         re.findall(
             r"^- \[`([^`]+)`\]\(https://github\.com/modern-python/\1\)",
-            _INDEX.read_text(encoding="utf-8"),
+            _PROJECTS.read_text(encoding="utf-8"),
             flags=re.M,
         )
     )

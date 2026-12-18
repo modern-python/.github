@@ -10,6 +10,13 @@ exclude_docs: |
   /agents/
   /adr/
 
+nav:
+  - Home: index.md
+  - Getting started: getting-started.md
+  - Project catalog: projects.md
+  - Standard: standard.md
+  - Repos for coding agents: agent-ready.md
+
 theme:
   name: material
   variant: classic
