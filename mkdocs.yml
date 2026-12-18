@@ -10,12 +10,13 @@ exclude_docs: |
   /agents/
   /adr/
 
+not_in_nav: |
+  /getting-started.md
+  /guides/transactional-messaging.md
+
 nav:
   - Home: index.md
-  - Getting started: getting-started.md
   - Project catalog: projects.md
-  - Integration guides:
-    - Transactional messaging: guides/transactional-messaging.md
   - Standard: standard.md
   - Repos for coding agents: agent-ready.md
 
