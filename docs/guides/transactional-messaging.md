@@ -10,13 +10,50 @@ An order command carries a stable event ID. Claim that ID, save the order and
 enqueue its event in the same PostgreSQL transaction.
 
 ```python
-@postgres_retry
-async def save_order(event: dict[str, str]) -> None:
-    async with sessions() as session, session.begin():
-        if await Inbox(session, inbox).claim(scope="orders", message_id=event["id"]):
-            await session.execute(insert(orders).values(event_id=event["id"]))
-            await outbox.publish(event, queue="created", session=session)
+import dataclasses
+
+from db_retry import Transaction, postgres_retry
+from sqlalchemy import insert
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy_inbox import Inbox
+from faststream_outbox import OutboxBroker
+
+
+@dataclasses.dataclass(kw_only=True, frozen=True, slots=True)
+class CreateOrderUseCase:
+    session: AsyncSession
+    transaction: Transaction
+    inbox: Inbox
+    outbox: OutboxBroker
+
+    @postgres_retry
+    async def __call__(self, *, event: dict[str, str]) -> None:
+        async with self.transaction:
+            if await self.inbox.claim(scope="orders", message_id=event["id"]):
+                await self.session.execute(insert(orders).values(event_id=event["id"]))
+                await self.outbox.publish(event, queue="created", session=self.session)
+                await self.transaction.commit()
 ```
+
+Here `orders` is the application's SQLAlchemy table. The use case receives its
+dependencies in the same style as the
+[Modern Python service templates](https://github.com/modern-python/litestar-sqlalchemy-template/blob/main/app/use_cases/create_deck.py).
+Create a session per message from the application's database engine and pass
+that same session to the transaction, inbox and use case.
+
+```python
+async with AsyncSession(engine) as session:
+    use_case = CreateOrderUseCase(
+        session=session,
+        transaction=Transaction(session=session),
+        inbox=Inbox(session, inbox_table),
+        outbox=outbox,
+    )
+    await use_case(event=event)
+```
+
+In a template that uses modern-di, the equivalent is a cached request-scoped
+session shared by the injected dependencies.
 
 All three writes commit together. Kafka offsets can advance once the handler
 returns successfully. If the command is redelivered after commit, the inbox

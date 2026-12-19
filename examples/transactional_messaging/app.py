@@ -12,11 +12,12 @@
 #     "uvicorn==0.58.0",
 # ]
 # ///
+import dataclasses
 import os
 from contextlib import asynccontextmanager
 
 import uvicorn
-from db_retry import postgres_retry
+from db_retry import Transaction, postgres_retry
 from faststream.asgi import AsgiFastStream
 from faststream.exceptions import NackMessage
 from faststream.kafka import KafkaBroker
@@ -34,11 +35,11 @@ from faststream_outbox.prometheus import OutboxPrometheusMiddleware
 from lite_bootstrap import FastStreamBootstrapper, FastStreamConfig
 from prometheus_client import REGISTRY, Gauge
 from sqlalchemy import Column, Integer, MetaData, String, Table, insert
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy_inbox import Inbox, make_inbox_table
 
 metadata = MetaData()
-inbox = make_inbox_table(metadata)
+inbox_table = make_inbox_table(metadata)
 outbox_table = make_outbox_table(metadata)
 dlq = make_dlq_table(metadata)
 orders = Table(
@@ -53,7 +54,6 @@ fulfillments = Table(
 engine = create_async_engine(
     os.getenv("DATABASE_URL", "postgresql+asyncpg://messaging:messaging@localhost:55432/messaging"),
 )
-sessions = async_sessionmaker(engine)
 kafka = KafkaBroker(
     os.getenv("KAFKA_BOOTSTRAP_SERVERS", "localhost:59092"),
     middlewares=[KafkaConcurrentProcessingMiddleware],
@@ -68,12 +68,20 @@ outbox = OutboxBroker(
 )
 
 
-@postgres_retry
-async def save_order(event: dict[str, str]) -> None:
-    async with sessions() as session, session.begin():
-        if await Inbox(session, inbox).claim(scope="orders", message_id=event["id"]):
-            await session.execute(insert(orders).values(event_id=event["id"]))
-            await outbox.publish(event, queue="created", session=session)
+@dataclasses.dataclass(kw_only=True, frozen=True, slots=True)
+class CreateOrderUseCase:
+    session: AsyncSession
+    transaction: Transaction
+    inbox: Inbox
+    outbox: OutboxBroker
+
+    @postgres_retry
+    async def __call__(self, *, event: dict[str, str]) -> None:
+        async with self.transaction:
+            if await self.inbox.claim(scope="orders", message_id=event["id"]):
+                await self.session.execute(insert(orders).values(event_id=event["id"]))
+                await self.outbox.publish(event, queue="created", session=self.session)
+                await self.transaction.commit()
 
 
 @kafka.subscriber(
@@ -81,7 +89,14 @@ async def save_order(event: dict[str, str]) -> None:
 )
 async def create_order(event: dict[str, str]) -> None:
     try:
-        await save_order(event)
+        async with AsyncSession(engine) as session:
+            use_case = CreateOrderUseCase(
+                session=session,
+                transaction=Transaction(session=session),
+                inbox=Inbox(session, inbox_table),
+                outbox=outbox,
+            )
+            await use_case(event=event)
     except Exception as exc:
         raise NackMessage from exc
 
@@ -91,11 +106,18 @@ async def relay(event: dict[str, str]) -> None:
     await kafka.publish(event, topic="orders.created")
 
 
-@postgres_retry
-async def save_fulfillment(event: dict[str, str]) -> None:
-    async with sessions() as session, session.begin():
-        if await Inbox(session, inbox).claim(scope="fulfillment", message_id=event["id"]):
-            await session.execute(insert(fulfillments).values(event_id=event["id"]))
+@dataclasses.dataclass(kw_only=True, frozen=True, slots=True)
+class FulfillOrderUseCase:
+    session: AsyncSession
+    transaction: Transaction
+    inbox: Inbox
+
+    @postgres_retry
+    async def __call__(self, *, event: dict[str, str]) -> None:
+        async with self.transaction:
+            if await self.inbox.claim(scope="fulfillment", message_id=event["id"]):
+                await self.session.execute(insert(fulfillments).values(event_id=event["id"]))
+                await self.transaction.commit()
 
 
 @kafka.subscriber(
@@ -103,7 +125,13 @@ async def save_fulfillment(event: dict[str, str]) -> None:
 )
 async def fulfill(event: dict[str, str]) -> None:
     try:
-        await save_fulfillment(event)
+        async with AsyncSession(engine) as session:
+            use_case = FulfillOrderUseCase(
+                session=session,
+                transaction=Transaction(session=session),
+                inbox=Inbox(session, inbox_table),
+            )
+            await use_case(event=event)
     except Exception as exc:
         raise NackMessage from exc
 
