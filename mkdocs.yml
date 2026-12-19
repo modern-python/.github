@@ -12,13 +12,13 @@ exclude_docs: |
 
 not_in_nav: |
   /getting-started.md
-  /guides/transactional-messaging.md
 
 nav:
   - Home: index.md
   - Project catalog: projects.md
   - Standard: standard.md
   - Repos for coding agents: agent-ready.md
+  - Transactional messaging: guides/transactional-messaging.md
 
 theme:
   name: material
