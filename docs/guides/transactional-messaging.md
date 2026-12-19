@@ -88,38 +88,9 @@ Keep inbox markers for the full replay window. Once a marker is removed, an
 old message can be processed again. External side effects require their own
 idempotency strategy.
 
-## Try it locally
-
-The [example application](https://github.com/modern-python/.github/blob/main/examples/transactional_messaging/app.py)
-uses PostgreSQL, Kafka and lite-bootstrap. Run the following in the
-`examples/transactional_messaging` directory of the organization repository.
-
-```bash
-docker compose up -d --wait
-uv run --script app.py
-```
-
-Send the same command twice from another terminal.
-
-```bash
-printf '%s\n' '{"id":"order-1"}' '{"id":"order-1"}' |
-  docker compose exec -T kafka kafka-console-producer \
-    --bootstrap-server localhost:59092 --topic orders
-```
-
-After processing, check the database.
-
-```bash
-docker compose exec postgres psql -U messaging -d messaging \
-  -c 'SELECT * FROM orders; SELECT * FROM fulfillments;'
-```
-
-Both tables should contain one row for `order-1`. The demo creates tables on
-startup. Use migrations and durable production infrastructure for deployed services.
-
 ## Observe delivery
 
-The example uses [lite-bootstrap](https://github.com/modern-python/lite-bootstrap)
+The [example application](https://github.com/modern-python/.github/blob/main/examples/transactional_messaging/app.py) uses [lite-bootstrap](https://github.com/modern-python/lite-bootstrap)
 to expose Prometheus metrics at `http://localhost:8000/metrics`. The outbox
 recorder provides queue lag and settlement metrics alongside FastStream's
 broker middleware.
@@ -138,5 +109,3 @@ Alert when due-message age exceeds your delivery objective and when lag
 samples are stale. Investigate sustained commit stalls and terminal failures.
 See the [outbox observability reference](https://faststream-outbox.modern-python.org/usage/observability/)
 for more metrics and their interpretation.
-
-Stop the app and run `docker compose down` when finished.
