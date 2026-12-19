@@ -90,10 +90,34 @@ idempotency strategy.
 
 ## Observe delivery
 
-The [example application](https://github.com/modern-python/.github/blob/main/examples/transactional_messaging/app.py) uses [lite-bootstrap](https://github.com/modern-python/lite-bootstrap)
-to expose Prometheus metrics at `http://localhost:8000/metrics`. The outbox
-recorder provides queue lag and settlement metrics alongside FastStream's
-broker middleware.
+Use [lite-bootstrap](https://github.com/modern-python/lite-bootstrap) to expose
+Prometheus metrics. Pass a recorder to `OutboxBroker` to collect settlement
+metrics and measure the age of queued messages.
+
+```python
+from faststream_outbox.metrics.prometheus import PrometheusRecorder
+from prometheus_client import REGISTRY
+
+metrics_recorder = PrometheusRecorder(
+    app_name="orders",
+    registry=REGISTRY,
+    queue_lag_interval_seconds=60,
+)
+```
+
+If using the native outbox Prometheus middleware as well, pass
+`include_bus_metrics=False` to the recorder to avoid duplicate metrics.
+
+For concurrent Kafka processing, expose commit health from the broker context.
+
+```python
+from faststream_concurrent_aiokafka import is_kafka_commit_stalled
+from prometheus_client import Gauge
+
+Gauge("kafka_commit_stalled", "Kafka commit stall").set_function(
+    lambda: int(is_kafka_commit_stalled(kafka.context)),
+)
+```
 
 Use these PromQL queries for an operational dashboard.
 
