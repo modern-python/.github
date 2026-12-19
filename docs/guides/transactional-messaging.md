@@ -1,111 +1,105 @@
 # Transactional messaging
 
-Use a transactional inbox to deduplicate consumed messages, and a transactional outbox to send events from committed database changes. This guide combines the two patterns with Kafka, PostgreSQL and FastStream.
+Combine [sqlalchemy-inbox](https://github.com/modern-python/sqlalchemy-inbox) and
+[faststream-outbox](https://faststream-outbox.modern-python.org/) to process Kafka
+messages and publish events reliably.
 
-## Run the example
+## Consume and publish in one transaction
 
-The [complete application and integration tests](https://github.com/modern-python/.github/tree/main/examples/transactional_messaging) use a local PostgreSQL database and Kafka broker. Install Docker Compose and uv, then run these commands from a checkout of the organization repository.
+An order command carries a stable event ID. Claim that ID, save the order and
+enqueue its event in the same PostgreSQL transaction.
+
+```python
+@postgres_retry
+async def save_order(event: dict[str, str]) -> None:
+    async with sessions() as session, session.begin():
+        if await Inbox(session, inbox).claim(scope="orders", message_id=event["id"]):
+            await session.execute(insert(orders).values(event_id=event["id"]))
+            await outbox.publish(event, queue="created", session=session)
+```
+
+All three writes commit together. Kafka offsets can advance once the handler
+returns successfully. If the command is redelivered after commit, the inbox
+claim skips the duplicate.
+
+With [concurrent Kafka processing](https://github.com/modern-python/faststream-concurrent-aiokafka),
+use manual acknowledgment policy and raise `NackMessage` to request replay
+on a recoverable failure. Define a terminal policy for permanent failures.
+
+## Relay and deduplicate downstream
+
+The outbox sends committed events to Kafka through the FastStream Kafka broker.
+
+```python
+@outbox.subscriber("created")
+async def relay(event: dict[str, str]) -> None:
+    await kafka.publish(event, topic="orders.created")
+```
+
+If publication succeeds but settlement fails, the relay can publish the same
+event again. The downstream handler claims the original ID in its own inbox
+scope, in the same transaction as its business changes.
+
+| Failure | Outcome |
+| --- | --- |
+| Database rolls back | Inbox marker, order and outbox row roll back. |
+| Order commits before offset commit | Redelivery skips the previously committed order. |
+| Kafka publish succeeds before outbox settlement | The downstream inbox deduplicates possible repeat publication. |
+| Retry budget is exhausted | The configured outbox dead-letter table preserves the failed row. |
+
+Keep inbox markers for the full replay window. Once a marker is removed, an
+old message can be processed again. External side effects require their own
+idempotency strategy.
+
+## Try it locally
+
+The [example application](https://github.com/modern-python/.github/blob/main/examples/transactional_messaging/app.py)
+uses PostgreSQL, Kafka and lite-bootstrap. Run the following in the
+`examples/transactional_messaging` directory of the organization repository.
 
 ```bash
-cd examples/transactional_messaging
 docker compose up -d --wait
-uv run --python 3.11 pytest -v
+uv run --script app.py
 ```
 
-The tests send an order command, persist an order and an outgoing event, relay that event to Kafka and persist a fulfillment. They also inject failures before the order commits, after the order commits, and after the relay publishes. A terminal retry scenario verifies dead-letter archival. These are controlled exceptions at the transaction and publish boundaries. They inspect the database, Kafka offsets and the actual metrics registry.
-
-## Processing an incoming command
-
-Use an application-level event ID that remains stable throughout redelivery and replay. Give each independent consumer operation its own inbox scope.
-
-```python
-@postgres_retry
-async def create_order(self, event):
-    async with self.sessions() as session, session.begin():
-        if not await Inbox(session, self.inbox).claim(
-            scope="create-order", message_id=event["id"],
-        ):
-            return
-        await session.execute(insert(self.orders).values(event_id=event["id"]))
-        await self.outbox.publish(event, queue="order-created", session=session)
-```
-
-The inbox marker, order and outbox row commit together. A rollback removes all three. The retry decorator surrounds the whole transaction, so each retriable failure starts with a fresh session.
-
-The Kafka subscriber returns after the transaction commits. With the concurrent processing middleware, use manual acknowledgment policy and allow the middleware to manage offsets. On a recoverable processing failure, raise `NackMessage` to request partition replay. For permanent failures, choose a terminal handling policy before allowing the offset to advance. The example uses replay for its controlled transient failures.
-
-## Relaying and deduplicating
-
-The outbox subscriber publishes the stored event to Kafka. Its row is settled after the publish completes. If Kafka accepted the event but the process failed before outbox settlement, the relay can publish the same event again.
-
-```python
-@postgres_retry
-async def fulfill(self, event):
-    async with self.sessions() as session, session.begin():
-        if await Inbox(session, self.inbox).claim(
-            scope="fulfill-order", message_id=event["id"],
-        ):
-            await session.execute(insert(self.fulfillments).values(event_id=event["id"]))
-```
-
-The downstream transaction uses a distinct scope and the original stable ID. A duplicate Kafka record therefore leaves a single fulfillment. This applies to committed database effects while the corresponding inbox marker is retained. External effects require their own idempotency strategy.
-
-## Failure and recovery
-
-| Failure | Recovery |
-| --- | --- |
-| Order transaction rolls back | Inbox marker, order and outgoing event roll back together. |
-| Order commits before offset commit | Kafka can redeliver the command; the committed marker prevents a repeated order. |
-| Relay publishes before settlement | The outgoing event can appear again on Kafka; the downstream inbox deduplicates it. |
-| Downstream transaction rolls back | Its marker and fulfillment roll back together; replay can perform the work. |
-| Relay exhausts retry attempts | The configured dead-letter table records the terminal failure. A publish accepted before a failure can still have reached the consumer. |
-| Inbox retention expires | A replay with that ID can produce a new committed effect. |
-
-Keep inbox retention at least as long as your operational replay window. Use durable database commits and production Kafka replication settings. The example uses one broker for local development. Apply schema migrations through your service's migration tooling in production.
-
-## Observability
-
-Start the example application and publish an event using another terminal.
+Send the same command twice from another terminal.
 
 ```bash
-uv run --python 3.11 uvicorn app:create_app --factory --port 8000
+printf '%s\n' '{"id":"order-1"}' '{"id":"order-1"}' |
+  docker compose exec -T kafka kafka-console-producer \
+    --bootstrap-server localhost:59092 --topic orders
 ```
+
+After processing, check the database.
 
 ```bash
-echo '{"id":"order-1"}' | docker compose exec -T kafka kafka-console-producer \
-  --bootstrap-server localhost:59092 --topic demo.orders
-curl http://localhost:8000/metrics
+docker compose exec postgres psql -U messaging -d messaging \
+  -c 'SELECT * FROM orders; SELECT * FROM fulfillments;'
 ```
 
-The application shares a Prometheus registry between lite-bootstrap, the Kafka middleware, the outbox recorder and Kafka commit health gauges. The outbox recorder samples due-message age every two seconds for demonstration. Use an interval appropriate to database load in production.
+Both tables should contain one row for `order-1`. The demo creates tables on
+startup. Use migrations and durable production infrastructure for deployed services.
 
-Import the [example Grafana dashboard](https://github.com/modern-python/.github/blob/main/examples/transactional_messaging/dashboard.json) and select a Prometheus data source that scrapes the application's `/metrics` endpoint. For Prometheus running on the same host as the application, add this scrape configuration.
+## Observe delivery
 
-```yaml
-scrape_configs:
-  - job_name: transactional-messaging
-    static_configs:
-      - targets: ["localhost:8000"]
-```
+The example uses [lite-bootstrap](https://github.com/modern-python/lite-bootstrap)
+to expose Prometheus metrics at `http://localhost:8000/metrics`. The outbox
+recorder provides queue lag and settlement metrics alongside FastStream's
+broker middleware.
 
-| Signal | Operational meaning |
+Use these PromQL queries for an operational dashboard.
+
+| Signal | Query |
 | --- | --- |
-| Oldest due message age | Claimable outbox work is waiting; excludes active leases and future retries. |
-| Lag sample age | Detect stale or missing database samples separately from delivery delay. |
-| Terminal failures and DLQ writes | Investigate exhausted retries and any divergence between failures and archived rows. |
-| Lease losses | Investigate slow handlers or interruptions in settlement. |
-| Kafka handler healthy | Processing infrastructure is running. |
-| Kafka commit stalled | Commits have continuously failed for over 30 seconds; investigate broker or coordinator reachability. |
+| Oldest due message age | `faststream_outbox_oldest_due_message_age_seconds` |
+| Lag sample age | `time() - faststream_outbox_queue_lag_last_success_timestamp_seconds` |
+| Terminal failures | `sum(rate(faststream_outbox_terminal_total[5m]))` |
+| Dead-letter writes | `sum(rate(faststream_outbox_dlq_written_total[5m]))` |
+| Kafka commit stall | `kafka_commit_stalled` |
 
-Set queue-age alert thresholds from the delivery objective. Alert separately on scrape availability and stale samples. Kafka commit stalls belong in readiness or operational alerts, since restarting healthy workers during a broker outage adds rebalances.
+Alert when due-message age exceeds your delivery objective and when lag
+samples are stale. Investigate sustained commit stalls and terminal failures.
+See the [outbox observability reference](https://faststream-outbox.modern-python.org/usage/observability/)
+for more metrics and their interpretation.
 
-Stop the application and clean up the demo services with `docker compose down`.
-
-## Library references
-
-- [Transactional outbox](https://faststream-outbox.modern-python.org/introduction/how-it-works/)
-- [Outbox observability](https://faststream-outbox.modern-python.org/usage/observability/)
-- [Inbox guarantees and retention](https://github.com/modern-python/sqlalchemy-inbox#guarantees)
-- [Concurrent Kafka processing](https://github.com/modern-python/faststream-concurrent-aiokafka)
-- [Database retries](https://github.com/modern-python/db-retry)
-- [lite-bootstrap](https://github.com/modern-python/lite-bootstrap)
+Stop the app and run `docker compose down` when finished.

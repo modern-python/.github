@@ -56,21 +56,3 @@ jobs:
           python-version: "3.11"
       - name: Run tests
         run: uv run pytest
-
-  transactional-messaging:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: examples/transactional_messaging
-    steps:
-      - uses: actions/checkout@v6
-      - uses: astral-sh/setup-uv@v7
-        with:
-          python-version: "3.11"
-      - name: Start PostgreSQL and Kafka
-        run: docker compose up -d --wait
-      - name: Test real messaging
-        run: uv run --locked pytest -v
-      - name: Stop services
-        if: always()
-        run: docker compose down
